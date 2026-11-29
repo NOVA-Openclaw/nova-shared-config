@@ -32,7 +32,7 @@ only ADDS newly-discovered models for the watched families; never deletes
 hand-maintained entries. Validates JSON, backs up, atomic writes, validates each
 peer config load.
 """
-import json, os, sys, shutil, tempfile, subprocess, urllib.request, urllib.error, glob
+import json, re, os, sys, shutil, tempfile, subprocess, urllib.request, urllib.error, glob
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -211,6 +211,21 @@ def verify_counts(catalog):
             alerts.append(f"{prov}: only {n} models (below floor {floor})")
     return (len(alerts) == 0, alerts)
 
+def peer_catalog_path(a):
+    """Path of the provider catalog file peer `a` actually includes (graybeard: models-catalog.json
+    since its 2026-11-16 split; others: models-providers.json). Falls back to models-providers.json.
+    Writing a hardcoded name left graybeard's real include stale 11-16..11-24 (Newhart #1043148)."""
+    base = f"/home/{a}/.openclaw"
+    try:
+        txt = open(f"{base}/openclaw.json").read()
+        m = re.search(r'"\$include"\s*:\s*"\./(models-[A-Za-z0-9_.-]+\.json)"', txt)
+        if m:
+            return f"{base}/{m.group(1)}"
+    except Exception as e:
+        warn(f"could not read {base}/openclaw.json to resolve catalog include: {e}")
+    return f"{base}/models-providers.json"
+
+
 def main():
     if not os.path.exists(SHARED):
         log(f"FATAL: shared catalog missing at {SHARED}"); return 2
@@ -275,7 +290,7 @@ def main():
         if gate_peer is None:
             log("FATAL: no peer available to validate candidate catalog; refusing to distribute")
             return 5
-        gate_home = f"/home/{gate_peer}/.openclaw/models-providers.json"
+        gate_home = peer_catalog_path(gate_peer)
         gate_stage = f"{gate_home}.candidate.{ts}"
         gate_backup = f"{gate_home}.gatebak.{ts}"
         gate_ok = False
@@ -311,7 +326,7 @@ def main():
         atomic_write(SHARED, new_str, 0o640, "root", "agents")
         log(f"validation gate passed on {gate_peer}; updated shared catalog (backup .bak.{ts})")
         for a in PEERS:
-            hp = f"/home/{a}/.openclaw/models-providers.json"
+            hp = peer_catalog_path(a)
             if not os.path.isdir(os.path.dirname(hp)):
                 log(f"skip {a}: no ~/.openclaw"); continue
             if os.path.exists(hp):
@@ -371,7 +386,7 @@ def main():
 if __name__ == "__main__":
     rc = main()
     try:
-        for pat in [f"{SHARED}.bak.*"] + [f"/home/{a}/.openclaw/models-providers.json.bak.*" for a in PEERS]:
+        for pat in [f"{SHARED}.bak.*"] + [peer_catalog_path(a) + ".bak.*" for a in PEERS]:
             for old in sorted(glob.glob(pat))[:-10]:
                 try: os.unlink(old)
                 except Exception: pass
